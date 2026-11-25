@@ -1,8 +1,14 @@
 """Доставка событий в Qt, фильтры и управление трассировкой Modbus."""
 
 import io
+import os
+import re
+import subprocess
 import sys
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from textwrap import dedent
 from threading import Thread
 
 from loguru import logger
@@ -13,6 +19,46 @@ from pymodbus.logging import Log
 from app.src.components.log.config import log_init, modbus_capture_levels, set_modbus_capture_levels
 from app.src.components.log.qt_sink import ConsoleLogSink
 from app.widgets.controls.event_log import EventLogView, EventLogWidget
+
+
+class ModbusLogOutputTests(unittest.TestCase):
+    def test_enabled_directions_reach_stderr_and_serial_file(self):
+        script = dedent("""\
+            from pymodbus.logging import Log
+            from app.src.components.log.config import log_init, set_modbus_capture_levels
+
+            def exchange():
+                Log.debug("send: {}", bytes.fromhex("01 2F"), ":hex")
+                Log.debug("recv: {} old_data: {} addr={}",
+                          bytes.fromhex("03 0A"), ":hex", bytes.fromhex("77"), ":hex", None)
+
+            logger = log_init()
+            logger.debug("application diagnostic")
+            logger.trace("below console threshold")
+            for levels in (set(), {"RX"}, {"TX"}, {"RX", "TX"}, set()):
+                set_modbus_capture_levels(levels)
+                exchange()
+            logger.complete()
+        """)
+        repo = Path(__file__).resolve().parents[1]
+        with TemporaryDirectory() as workdir:
+            process = subprocess.run(
+                [sys.executable, "-c", script], cwd=workdir, env={**os.environ, "PYTHONPATH": str(repo)},
+                capture_output=True, text=True, check=True, timeout=15,
+            )
+            serial_file, = (Path(workdir) / "log" / "serial").glob("*.log")
+            serial_entries = [line.split(" | ", 1)[1] for line in serial_file.read_text(encoding="utf-8").splitlines()]
+            debug_file, = (Path(workdir) / "log" / "debug").glob("*.log")
+            debug_text = debug_file.read_text(encoding="utf-8")
+
+        terminal = re.sub(r"\x1b\[[0-9;]*m", "", process.stderr)
+        self.assertEqual(serial_entries, ["RX | 03 0A", "TX | 01 2F", "TX | 01 2F", "RX | 03 0A"])
+        self.assertIn("application diagnostic", terminal)
+        self.assertNotIn("below console threshold", terminal)
+        for level, payload in (("RX", "03 0A"), ("TX", "01 2F")):
+            self.assertRegex(terminal, rf"\b{level}\b.*\b{payload}\b")
+            self.assertEqual(terminal.count(payload), 2)
+            self.assertNotIn(payload, debug_text)
 
 
 class ConsoleLogSinkTests(unittest.TestCase):

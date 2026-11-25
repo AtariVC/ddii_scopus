@@ -37,6 +37,11 @@ def set_modbus_capture_levels(levels: set[str]) -> None:
     _modbus_capture = frozenset(levels).intersection(MODBUS_TRACE_LEVELS)
 
 
+def _is_modbus_trace(record: dict) -> bool:
+    # Направление проверяется до создания записи, чтобы все приёмники получили один и тот же кадр.
+    return record["level"].name in MODBUS_TRACE_LEVELS
+
+
 class _PyModbusHandler(logging.Handler):
     """Маршрутизирует сообщения PyModbus 3.6.8 в Loguru при их появлении."""
 
@@ -82,13 +87,14 @@ def log_init():
             "<yellow>{file}:{line}</yellow> | <w>{message}</w>"
         )
         format_trace = "{time:YYYY-MM-DD HH:mm:ss.SSS} | {level} | {message}"
+        debug_level = logger.level("DEBUG").no
 
-        logger.add(sys.stderr, level="DEBUG", format=format_events, colorize=True)
+        logger.add(sys.stderr, level=0, format=format_events, colorize=True,
+                   filter=lambda record: record["level"].no >= debug_level or _is_modbus_trace(record))
         logger.add(log_dir / "debug" / filename, level="DEBUG", format=format_events,
                    rotation="100 MB", enqueue=True, encoding="utf-8")
         logger.add(log_dir / "serial" / filename, level=0, format=format_trace,
-                   rotation="100 MB", enqueue=True, delay=True, encoding="utf-8",
-                   filter=lambda record: record["level"].name in _modbus_capture)
+                   rotation="100 MB", enqueue=True, delay=True, encoding="utf-8", filter=_is_modbus_trace)
 
         pymodbus_logger = logging.getLogger("pymodbus")
         pymodbus_logger.setLevel(logging.DEBUG)
