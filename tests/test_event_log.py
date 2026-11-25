@@ -5,7 +5,6 @@ import sys
 import unittest
 from threading import Thread
 
-from dark_pro_widgets import theme
 from loguru import logger
 from PyQt6.QtCore import QCoreApplication, QEvent, Qt
 from PyQt6.QtWidgets import QApplication, QLabel
@@ -112,6 +111,11 @@ class EventLogWidgetTests(unittest.TestCase):
         self.assertTrue({"ALL", "DEBUG", "INFO", "WARNING", "ERROR", "RX", "TX"} <= levels)
         self.assertNotIn("EMULATOR", levels)
         self.assertNotIn("tail · live", [label.text() for label in self.widget.findChildren(QLabel)])
+        layout = self.widget.layout_filters
+        labels = [layout.itemAt(i).widget().text() for i in range(layout.count())]
+        standard = ["Все", "DEBUG", "INFO", "OK", "WARN", "ERR", "RX", "TX"]
+        self.assertEqual([label for label in labels if label in standard], standard)
+        self.assertNotIn("CRIT", labels)
 
     def test_individual_levels_can_be_disabled_and_restored(self):
         view = self.widget.log_view
@@ -131,12 +135,14 @@ class EventLogWidgetTests(unittest.TestCase):
         default_selection -= {"RX", "TX"}
         self.assertEqual(self.selected_levels(), default_selection)
         self.widget.log_view.add("12:00:00", "INFO", "one")
+        self.widget.log_view.add("12:00:01", "CRITICAL", "two")
+        rows = [row for _, row in self.widget.log_view._rows]
         self.button("ALL").click()
         self.assertEqual(self.selected_levels(), set())
-        self.assertTrue(self.widget.log_view._rows[0][1].isHidden())
+        self.assertTrue(all(row.isHidden() for row in rows))
         self.button("ALL").click()
         self.assertEqual(self.selected_levels(), default_selection)
-        self.assertFalse(self.widget.log_view._rows[0][1].isHidden())
+        self.assertTrue(all(not row.isHidden() for row in rows))
 
     def test_multiple_filters_apply_to_history_and_new_entries(self):
         view = self.widget.log_view
@@ -218,7 +224,8 @@ class EventLogWidgetTests(unittest.TestCase):
         self.assertEqual(modbus_capture_levels(), {"RX"})
         self.assertEqual([level for level, _ in view._rows], ["RX"])
         _, badge, message = view._rows[-1][1].findChildren(QLabel)
-        self.assertIn(theme.VIOLET, badge.styleSheet())
+        self.assertIn("color: #A78BFA", badge.styleSheet())
+        self.assertIn("background-color: #251E36", badge.styleSheet())
         self.assertEqual(message.text(), "03 0A")
 
         self.button("ALL").click()
@@ -230,7 +237,8 @@ class EventLogWidgetTests(unittest.TestCase):
         self.assertEqual([level for level, _ in view._rows], ["RX", "TX"])
         self.assertTrue(view._rows[0][1].isHidden())
         _, badge, message = view._rows[-1][1].findChildren(QLabel)
-        self.assertIn(theme.OK, badge.styleSheet())
+        self.assertIn("color: #E879A0", badge.styleSheet())
+        self.assertIn("background-color: #301D2A", badge.styleSheet())
         self.assertEqual(message.text(), "01 2F")
 
         self.button("TX").click()

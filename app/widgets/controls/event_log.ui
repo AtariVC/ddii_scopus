@@ -2,7 +2,7 @@
 <ui version="4.0">
  <class>EventLogWidget</class>
  <widget class="QWidget" name="EventLogWidget">
-  <layout class="QVBoxLayout" name="layout_root">
+  <layout class="QVBoxLayout" name="layout_root" stretch="0,1">
    <property name="leftMargin"><number>16</number></property>
    <property name="topMargin"><number>14</number></property>
    <property name="rightMargin"><number>16</number></property>
@@ -10,9 +10,14 @@
    <property name="spacing"><number>14</number></property>
    <item>
     <layout class="QHBoxLayout" name="layout_header">
-     <item><widget class="QLabel" name="label_title"><property name="text"><string>Поток</string></property></widget></item>
-     <item><spacer name="spacer_header"><property name="orientation"><enum>Qt::Horizontal</enum></property><property name="sizeHint" stdset="0"><size><width>20</width><height>0</height></size></property></spacer></item>
-     <item><layout class="QHBoxLayout" name="layout_filters"><property name="spacing"><number>6</number></property></layout></item>
+     <property name="spacing"><number>16</number></property>
+     <item alignment="Qt::AlignTop">
+      <widget class="QLabel" name="label_title">
+       <property name="minimumSize"><size><width>0</width><height>32</height></size></property>
+       <property name="text"><string>Поток</string></property>
+      </widget>
+     </item>
+     <item><widget class="QWidget" name="filter_container" native="true"/></item>
     </layout>
    </item>
    <item><layout class="QVBoxLayout" name="layout_log"/></item>
