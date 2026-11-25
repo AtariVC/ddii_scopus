@@ -11,7 +11,7 @@ from pathlib import Path
 from PyQt6.QtCore import QRect, QRectF, QSize, Qt
 from PyQt6.QtGui import QColor, QFocusEvent, QFont, QFontInfo, QMouseEvent, QPaintEvent, QPainter
 from PyQt6.QtWidgets import (
-    QButtonGroup, QLabel, QLayout, QLayoutItem, QSizePolicy, QStyle, QStyleOptionButton,
+    QButtonGroup, QHBoxLayout, QLabel, QLayout, QLayoutItem, QSizePolicy, QStyle, QStyleOptionButton,
     QStylePainter, QVBoxLayout, QWidget,
 )
 from qtpy.uic import loadUi
@@ -120,7 +120,7 @@ class _LogFilterButton(PrimaryButton):
 
 
 class _FilterLayout(QLayout):
-    """Переносит фильтры по строкам и добавляет отступ перед RX."""
+    """Переносит фильтры и группу трассировки по строкам."""
 
     def __init__(self, parent: QWidget) -> None:
         super().__init__(parent)
@@ -154,20 +154,17 @@ class _FilterLayout(QLayout):
     def minimumSize(self) -> QSize:  # noqa: N802
         size = QSize(0, 0)
         for item in self._items:
-            size = size.expandedTo(item.sizeHint() + QSize(self._leading_space(item), 0))
+            size = size.expandedTo(item.sizeHint())
         return size
 
     def sizeHint(self) -> QSize:  # noqa: N802
         gaps = max(0, self.count() - 1) * self.spacing()
-        width = sum(item.sizeHint().width() + self._leading_space(item) for item in self._items)
+        width = sum(item.sizeHint().width() for item in self._items)
         return QSize(width + gaps, self.minimumSize().height())
 
     def setGeometry(self, rect: QRect) -> None:  # noqa: N802
         super().setGeometry(rect)
         self._arrange(rect, measure_only=False)
-
-    def _leading_space(self, item: QLayoutItem) -> int:
-        return self.spacing() if item.widget().property("log_level") == "RX" else 0
 
     def _arrange(self, rect: QRect, *, measure_only: bool) -> int:
         left = rect.x() + max(0, rect.width() - self.sizeHint().width())
@@ -175,15 +172,13 @@ class _FilterLayout(QLayout):
         row_height = 0
         for item in self._items:
             size = item.sizeHint()
-            leading_space = self._leading_space(item)
-            width = size.width() + leading_space
-            if x > left and x + width > rect.x() + rect.width():
+            if x > left and x + size.width() > rect.x() + rect.width():
                 x = left
                 y += row_height + self.spacing()
                 row_height = 0
             if not measure_only:
-                item.setGeometry(QRect(x + leading_space, y, size.width(), size.height()))
-            x += width + self.spacing()
+                item.setGeometry(QRect(x, y, size.width(), size.height()))
+            x += size.width() + self.spacing()
             row_height = max(row_height, size.height())
         return y - rect.y() + row_height
 
@@ -242,6 +237,9 @@ class EventLogWidget(QWidget):
     """Поток событий с фильтрами уровней и переключателями трассировки Modbus."""
 
     filter_container: QWidget
+    trace_filter_group: QWidget
+    trace_separator: QWidget
+    layout_trace_filters: QHBoxLayout
     layout_log: QVBoxLayout
     label_title: QLabel
 
@@ -256,7 +254,11 @@ class EventLogWidget(QWidget):
         self.label_title.setStyleSheet(
             f"color: {theme.TEXT}; font-family: {theme.FONT_FAMILY}; font-size: 14px; font-weight: 600;"
         )
-        self.filter_container.setStyleSheet("QWidget#filter_container { background-color: transparent; }")
+        self.filter_container.setStyleSheet(
+            "QWidget#filter_container, QWidget#trace_filter_group { background-color: transparent; }"
+        )
+        self.trace_separator.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.trace_separator.setStyleSheet(f"QWidget#trace_separator {{ background-color: {theme.BORDER}; }}")
         self.layout_filters = _FilterLayout(self.filter_container)
         self._font_family = _log_font_family()
         self.log_view = EventLogView()
@@ -275,16 +277,21 @@ class EventLogWidget(QWidget):
                                         for button in buttons)
         selected = {button.property("log_level") for button in buttons if button.isChecked()}
         capture = modbus_capture_levels()
-        for button in self._filters.buttons():
+        self.layout_filters.removeWidget(self.trace_filter_group)
+        for button in buttons:
+            layout = (self.layout_trace_filters if button.parentWidget() is self.trace_filter_group
+                      else self.layout_filters)
             self._filters.removeButton(button)
-            self.layout_filters.removeWidget(button)
+            layout.removeWidget(button)
             button.deleteLater()
         ordered_levels = sorted(
             levels, key=lambda level: (level in MODBUS_TRACE_LEVELS, _FILTER_ORDER.get(level, len(_FILTER_ORDER)))
         )
         for level in ("ALL", *ordered_levels):
             label = "Все" if level == "ALL" else _LEVEL_LABELS.get(level, level)
-            button = _LogFilterButton(label, level, self._font_family, self.filter_container)
+            is_trace = level in MODBUS_TRACE_LEVELS
+            parent = self.trace_filter_group if is_trace else self.filter_container
+            button = _LogFilterButton(label, level, self._font_family, parent)
             button.setCheckable(True)
             button.setProperty("log_level", level)
             button.setToolTip(_FILTER_TOOLTIPS.get(level, ""))
@@ -292,9 +299,15 @@ class EventLogWidget(QWidget):
             if label == "CRIT":
                 # Сохраняем управление записями CRIT через кнопку «Все».
                 button.hide()
+            elif is_trace:
+                self.layout_trace_filters.addWidget(button)
             else:
                 self.layout_filters.addWidget(button)
-            button.setChecked(level in capture if level in MODBUS_TRACE_LEVELS else select_all or level in selected)
+            button.setChecked(level in capture if is_trace else select_all or level in selected)
+        has_trace_filters = self.layout_trace_filters.count() > 0
+        if has_trace_filters:
+            self.layout_filters.addWidget(self.trace_filter_group)
+        self.trace_filter_group.setVisible(has_trace_filters)
         self._sync_filters()
 
     def _on_filter_changed(self, button) -> None:

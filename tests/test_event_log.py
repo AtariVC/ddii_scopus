@@ -112,10 +112,13 @@ class EventLogWidgetTests(unittest.TestCase):
         self.assertNotIn("EMULATOR", levels)
         self.assertNotIn("tail · live", [label.text() for label in self.widget.findChildren(QLabel)])
         layout = self.widget.layout_filters
-        labels = [layout.itemAt(i).widget().text() for i in range(layout.count())]
-        standard = ["Все", "DEBUG", "INFO", "OK", "WARN", "ERR", "RX", "TX"]
+        self.assertIs(layout.itemAt(layout.count() - 1).widget(), self.widget.trace_filter_group)
+        labels = [layout.itemAt(i).widget().text() for i in range(layout.count() - 1)]
+        standard = ["Все", "DEBUG", "INFO", "OK", "WARN", "ERR"]
         self.assertEqual([label for label in labels if label in standard], standard)
-        self.assertNotIn("CRIT", labels)
+        self.assertTrue({"CRIT", "RX", "TX"}.isdisjoint(labels))
+        trace_layout = self.widget.layout_trace_filters
+        self.assertEqual([trace_layout.itemAt(i).widget().text() for i in range(trace_layout.count())], ["RX", "TX"])
 
     def test_individual_levels_can_be_disabled_and_restored(self):
         view = self.widget.log_view

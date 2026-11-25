@@ -17,7 +17,36 @@
        <property name="text"><string>Поток</string></property>
       </widget>
      </item>
-     <item><widget class="QWidget" name="filter_container" native="true"/></item>
+     <item>
+      <widget class="QWidget" name="filter_container" native="true">
+       <widget class="QWidget" name="trace_filter_group" native="true">
+        <property name="sizePolicy">
+         <sizepolicy hsizetype="Fixed" vsizetype="Fixed">
+          <horstretch>0</horstretch>
+          <verstretch>0</verstretch>
+         </sizepolicy>
+        </property>
+        <layout class="QHBoxLayout" name="layout_trace_group">
+         <property name="spacing"><number>10</number></property>
+         <property name="leftMargin"><number>4</number></property>
+         <property name="topMargin"><number>0</number></property>
+         <property name="rightMargin"><number>0</number></property>
+         <property name="bottomMargin"><number>0</number></property>
+         <item alignment="Qt::AlignVCenter">
+          <widget class="QWidget" name="trace_separator" native="true">
+           <property name="minimumSize"><size><width>1</width><height>22</height></size></property>
+           <property name="maximumSize"><size><width>1</width><height>22</height></size></property>
+          </widget>
+         </item>
+         <item>
+          <layout class="QHBoxLayout" name="layout_trace_filters">
+           <property name="spacing"><number>6</number></property>
+          </layout>
+         </item>
+        </layout>
+       </widget>
+      </widget>
+     </item>
     </layout>
    </item>
    <item><layout class="QVBoxLayout" name="layout_log"/></item>
