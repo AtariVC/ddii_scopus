@@ -1,13 +1,13 @@
 """CfgParams — чтение и запись полной конфигурации ЦМ VE8T."""
 
 from math import isfinite
-from pathlib import Path
 
-from dark_pro_widgets import theme
+from dark_pro_widgets.widgets.composite.settings_group import SettingsGroup
+from dark_pro_widgets.widgets.controls.buttons import PrimaryButton
 from dark_pro_widgets.widgets.controls.line_edit import LineEdit
 from loguru import logger
-from PyQt6.QtWidgets import QGridLayout, QLabel, QPushButton, QScrollArea, QWidget
-from qtpy.uic import loadUi
+from PyQt6.QtCore import Qt
+from PyQt6.QtWidgets import QFrame, QHBoxLayout, QLabel, QScrollArea, QVBoxLayout, QWidget
 
 from app.plugins.connection.connection_bar import ConnectionBar
 from app.src.components.frames import CFG_VE8T, F32
@@ -25,71 +25,94 @@ _HVIP_FIELDS = (
     ("hvip_voltage", "Уставка напряжения, В"),
     ("hvip_pwm_max", "Предел ШИМ, %"),
 )
+_HVIP_CHANNELS = range(3)
+_VALUE_WIDTH = 124
+_HH_VALUE_WIDTH = 88
+_HH_PER_ROW = 4
 
 
 class CfgParams(QWidget):
     """Форма конфигурации ЦМ VE8T с автоматическим чтением при подключении."""
 
-    button_read: QPushButton
-    button_apply: QPushButton
-    label_status: QLabel
-    scroll_form: QScrollArea
-    layout_measurement: QGridLayout
-    layout_hh: QGridLayout
-    layout_hvip: QGridLayout
-
     def __init__(self, client: ConnectionBar | None = None, parent=None) -> None:
         super().__init__(parent)
-        loadUi(Path(__file__).with_suffix(".ui"), self)
         self.cm: ModbusCMCommand_ve8t | None = None
         self._head: float | None = None
         self._busy = False
         self._tasks = AsyncTaskManager()
         self._editors: dict[str, LineEdit] = {}
-        self._build_fields()
-        self._apply_theme()
+        self._cfg_builder()
         self.button_read.clicked.connect(self._request_read)
         self.button_apply.clicked.connect(self._request_write)
         self._on_disconnected()
         if client is not None:
             self._binding = client.bind_device(self, "cm", self._tasks, self._on_device_ready, self._on_disconnected)
 
-    def _build_fields(self) -> None:
-        for column, (name, label) in enumerate(_MEASUREMENT_FIELDS):
-            self.layout_measurement.addWidget(QLabel(label), 0, column)
-            self.layout_measurement.addWidget(self._make_field(name, label), 1, column)
+    def _cfg_builder(self) -> None:
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(12)
 
-        hh_fields = (field for field in CFG_VE8T.fields if field.name.startswith("mpp_HH"))
-        for index, field in enumerate(hh_fields):
-            row, column = divmod(index, 8)
-            label = f"HH {index}"
-            self.layout_hh.addWidget(QLabel(label), 2 * row, column)
-            self.layout_hh.addWidget(self._make_field(field.name, label), 2 * row + 1, column)
+        actions = QHBoxLayout()
+        self.label_status = QLabel()
+        self.label_status.setWordWrap(True)
+        self.button_read = PrimaryButton("Считать", variant="neutral", compact=True)
+        self.button_apply = PrimaryButton("Применить", variant="neutral", compact=True)
+        actions.addWidget(self.label_status, 1)
+        actions.addWidget(self.button_read)
+        actions.addWidget(self.button_apply)
+        layout.addLayout(actions)
 
-        for channel in range(3):
-            self.layout_hvip.addWidget(QLabel(f"Канал {channel}"), 0, channel + 1)
-        for row, (prefix, label) in enumerate(_HVIP_FIELDS, start=1):
-            self.layout_hvip.addWidget(QLabel(label), row, 0)
-            for channel in range(3):
-                edit = self._make_field(f"{prefix}{channel}", f"{label} (канал {channel})")
-                self.layout_hvip.addWidget(edit, row, channel + 1)
+        content = QWidget()
+        content.setObjectName("CfgParamsBody")
+        groups = QVBoxLayout(content)
+        groups.setContentsMargins(0, 0, 0, 0)
+        groups.setSpacing(12)
+        for group in self._cfg_groups():
+            groups.addWidget(group)
+        groups.addStretch(1)
 
-    def _make_field(self, name: str, label: str) -> LineEdit:
+        self.scroll_form = QScrollArea()
+        self.scroll_form.setFrameShape(QFrame.Shape.NoFrame)
+        self.scroll_form.setWidgetResizable(True)
+        self.scroll_form.setStyleSheet("QScrollArea, #CfgParamsBody { background: transparent; }")
+        self.scroll_form.viewport().setStyleSheet("background: transparent;")
+        self.scroll_form.setWidget(content)
+        layout.addWidget(self.scroll_form, 1)
+
+    def _cfg_groups(self) -> tuple[SettingsGroup, ...]:
+        measurement = SettingsGroup("Измерение и МПП")
+        for name, label in _MEASUREMENT_FIELDS:
+            measurement.add_row(label, self._make_field(name, label))
+
+        hh = SettingsGroup("Пороги HH, lsb")
+        hh_fields = [field.name for field in CFG_VE8T.fields if field.name.startswith("mpp_HH")]
+        for start in range(0, len(hh_fields), _HH_PER_ROW):
+            names = hh_fields[start:start + _HH_PER_ROW]
+            fields = [self._make_field(name, f"HH {index}", width=_HH_VALUE_WIDTH)
+                      for index, name in enumerate(names, start)]
+            hh.add_row(f"HH {start}–{start + len(names) - 1}", *fields)
+
+        hvip = SettingsGroup("Параметры HVIP")
+        headers = [QLabel(f"Канал {channel}") for channel in _HVIP_CHANNELS]
+        for header in headers:
+            header.setFixedWidth(_VALUE_WIDTH)
+            header.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        hvip.add_row("", *headers)
+        for prefix, label in _HVIP_FIELDS:
+            fields = [self._make_field(f"{prefix}{channel}", f"{label} (канал {channel})")
+                      for channel in _HVIP_CHANNELS]
+            hvip.add_row(label, *fields)
+        return measurement, hh, hvip
+
+    def _make_field(self, name: str, label: str, *, width: int = _VALUE_WIDTH) -> LineEdit:
         edit = LineEdit(placeholder="—")
         edit.setObjectName(name)
         edit.setAccessibleName(label)
+        edit.setToolTip(label)
+        edit.setFixedWidth(width)
         self._editors[name] = edit
         return edit
-
-    def _apply_theme(self) -> None:
-        self.setStyleSheet(
-            "QGroupBox { margin-top: 12px; } "
-            "QGroupBox::title { subcontrol-origin: margin; left: 12px; padding: 0 4px; }"
-        )
-        self.scroll_form.setStyleSheet("QScrollArea#scroll_form, #form_contents { background: transparent; }")
-        self.scroll_form.viewport().setStyleSheet("background: transparent;")
-        for button in (self.button_read, self.button_apply):
-            button.setStyleSheet(f"QPushButton:disabled {{ color: {theme.TEXT_DIM}; background: {theme.PANEL_BG}; }}")
 
     def _on_device_ready(self, command: ModbusCMCommand) -> None:
         if isinstance(command, ModbusCMCommand_ve8t):
