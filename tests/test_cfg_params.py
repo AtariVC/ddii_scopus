@@ -6,6 +6,8 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+from dark_pro_widgets.widgets.composite.settings_group import SettingsGroup
+from dark_pro_widgets.widgets.controls.buttons import PrimaryButton
 from PyQt6.QtCore import QObject, pyqtSignal
 from PyQt6.QtWidgets import QApplication
 from pymodbus.pdu import ExceptionResponse
@@ -70,6 +72,8 @@ class CfgParamsTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_connection_reads_all_fields_once_and_disconnect_clears_them(self):
         self.assert_placeholders()
+        self.assertEqual(self.widget.findChildren(SettingsGroup), [self.widget.scroll_form.widget()])
+        self.assertEqual(self.widget.findChildren(PrimaryButton), [self.widget.button_apply])
         await self.connect_device(ModbusCMCommand(self.transport, log_enabled=False))
         self.transport.read_holding_registers.assert_not_awaited()
         self.assert_placeholders()
@@ -86,20 +90,20 @@ class CfgParamsTests(unittest.IsolatedAsyncioTestCase):
         self.connection.disconnected.emit()
         self.assert_placeholders()
 
-    async def test_short_or_failed_read_keeps_placeholders_and_allows_retry(self):
+    async def test_short_or_failed_read_keeps_placeholders_and_reconnect_reads_again(self):
         self.transport.read_holding_registers.return_value = ReadHoldingRegistersResponse(self.initial[:-1])
         await self.connect_device(self.command)
         self.assert_placeholders()
-        self.assertTrue(self.widget.button_read.isEnabled())
 
+        self.connection.disconnected.emit()
         self.transport.read_holding_registers.return_value = ReadHoldingRegistersResponse(self.initial)
-        self.widget.button_read.click()
-        await self.settle()
+        await self.connect_device(self.command)
         self.assertTrue(self.widget.button_apply.isEnabled())
 
+        self.connection.disconnected.emit()
         self.transport.read_holding_registers.return_value = ExceptionResponse(3, 2)
-        self.widget.button_read.click()
-        await self.settle()
+        await self.connect_device(self.command)
+        self.assertEqual(self.transport.read_holding_registers.await_count, 3)
         self.assert_placeholders()
 
     async def test_apply_writes_one_complete_frame_and_refreshes_from_device(self):
@@ -120,7 +124,7 @@ class CfgParamsTests(unittest.IsolatedAsyncioTestCase):
 
         self.transport.write_registers.assert_awaited_once_with(5, expected, slave=1)
         self.assertEqual(self.transport.read_holding_registers.await_count, 2)
-        self.assertEqual(self.widget.label_status.text(), "Конфигурация записана и проверена")
+        self.assertTrue(self.widget.button_apply.isEnabled())
         self.assertEqual({key: float(edit.text()) for key, edit in self.edits.items()}, edits)
 
     async def test_invalid_edit_blocks_write_and_rejected_write_keeps_edits(self):
@@ -128,7 +132,6 @@ class CfgParamsTests(unittest.IsolatedAsyncioTestCase):
         self.edits["mpp_HH31"].setText("65536")
         self.widget.button_apply.click()
         self.transport.write_registers.assert_not_awaited()
-        self.assertIn("HH 31", self.widget.label_status.text())
 
         self.edits["mpp_HH31"].setText("128")
         self.transport.write_registers.return_value = ExceptionResponse(16, 2)

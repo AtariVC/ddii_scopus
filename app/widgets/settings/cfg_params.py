@@ -2,12 +2,13 @@
 
 from math import isfinite
 
+from dark_pro_widgets import theme
 from dark_pro_widgets.widgets.composite.settings_group import SettingsGroup
 from dark_pro_widgets.widgets.controls.buttons import PrimaryButton
 from dark_pro_widgets.widgets.controls.line_edit import LineEdit
 from loguru import logger
 from PyQt6.QtCore import Qt
-from PyQt6.QtWidgets import QFrame, QHBoxLayout, QLabel, QScrollArea, QVBoxLayout, QWidget
+from PyQt6.QtWidgets import QFrame, QLabel, QScrollArea, QVBoxLayout, QWidget
 
 from app.plugins.connection.connection_bar import ConnectionBar
 from app.src.components.frames import CFG_VE8T, F32
@@ -42,7 +43,6 @@ class CfgParams(QWidget):
         self._tasks = AsyncTaskManager()
         self._editors: dict[str, LineEdit] = {}
         self._cfg_builder()
-        self.button_read.clicked.connect(self._request_read)
         self.button_apply.clicked.connect(self._request_write)
         self._on_disconnected()
         if client is not None:
@@ -51,59 +51,44 @@ class CfgParams(QWidget):
     def _cfg_builder(self) -> None:
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(12)
-
-        actions = QHBoxLayout()
-        self.label_status = QLabel()
-        self.label_status.setWordWrap(True)
-        self.button_read = PrimaryButton("Считать", variant="neutral", compact=True)
-        self.button_apply = PrimaryButton("Применить", variant="neutral", compact=True)
-        actions.addWidget(self.label_status, 1)
-        actions.addWidget(self.button_read)
-        actions.addWidget(self.button_apply)
-        layout.addLayout(actions)
-
-        content = QWidget()
-        content.setObjectName("CfgParamsBody")
-        groups = QVBoxLayout(content)
-        groups.setContentsMargins(0, 0, 0, 0)
-        groups.setSpacing(12)
-        for group in self._cfg_groups():
-            groups.addWidget(group)
-        groups.addStretch(1)
-
         self.scroll_form = QScrollArea()
         self.scroll_form.setFrameShape(QFrame.Shape.NoFrame)
         self.scroll_form.setWidgetResizable(True)
-        self.scroll_form.setStyleSheet("QScrollArea, #CfgParamsBody { background: transparent; }")
+        self.scroll_form.setStyleSheet("QScrollArea, #CfgParamsGroup { background: transparent; }")
         self.scroll_form.viewport().setStyleSheet("background: transparent;")
-        self.scroll_form.setWidget(content)
+        self.scroll_form.setWidget(self._cfg_group_build())
         layout.addWidget(self.scroll_form, 1)
 
-    def _cfg_groups(self) -> tuple[SettingsGroup, ...]:
-        measurement = SettingsGroup("Измерение и МПП")
-        for name, label in _MEASUREMENT_FIELDS:
-            measurement.add_row(label, self._make_field(name, label))
+    def _cfg_group_build(self) -> SettingsGroup:
+        group = SettingsGroup("Конфигурация ЦМ VE8T")
+        group.setObjectName("CfgParamsGroup")
+        self.button_apply = PrimaryButton("Применить", variant="neutral", compact=True)
+        group.add_row("", self.button_apply)
+        separator = QFrame()
+        separator.setFixedHeight(1)
+        separator.setStyleSheet(f"background-color: {theme.BORDER}; border: none;")
+        group.add_widget(separator)
 
-        hh = SettingsGroup("Пороги HH, lsb")
+        for name, label in _MEASUREMENT_FIELDS:
+            group.add_row(label, self._make_field(name, label))
+
         hh_fields = [field.name for field in CFG_VE8T.fields if field.name.startswith("mpp_HH")]
         for start in range(0, len(hh_fields), _HH_PER_ROW):
             names = hh_fields[start:start + _HH_PER_ROW]
             fields = [self._make_field(name, f"HH {index}", width=_HH_VALUE_WIDTH)
                       for index, name in enumerate(names, start)]
-            hh.add_row(f"HH {start}–{start + len(names) - 1}", *fields)
+            group.add_row(f"HH {start}–{start + len(names) - 1}, lsb", *fields)
 
-        hvip = SettingsGroup("Параметры HVIP")
         headers = [QLabel(f"Канал {channel}") for channel in _HVIP_CHANNELS]
         for header in headers:
             header.setFixedWidth(_VALUE_WIDTH)
             header.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        hvip.add_row("", *headers)
+        group.add_row("HVIP", *headers)
         for prefix, label in _HVIP_FIELDS:
             fields = [self._make_field(f"{prefix}{channel}", f"{label} (канал {channel})")
                       for channel in _HVIP_CHANNELS]
-            hvip.add_row(label, *fields)
-        return measurement, hh, hvip
+            group.add_row(label, *fields)
+        return group
 
     def _make_field(self, name: str, label: str, *, width: int = _VALUE_WIDTH) -> LineEdit:
         edit = LineEdit(placeholder="—")
@@ -117,21 +102,17 @@ class CfgParams(QWidget):
     def _on_device_ready(self, command: ModbusCMCommand) -> None:
         if isinstance(command, ModbusCMCommand_ve8t):
             self.cm = command
-            self._request_read()
-        else:
-            self._set_status("Конфигурация доступна для ЦМ VE8T")
+            self._set_busy(True)
+            self._tasks.create_task(self._read_config(command), "cfg_read")
 
     def _on_disconnected(self) -> None:
         self.cm = None
         self._set_config(None)
-        self._set_status("Ожидание подключения к ЦМ VE8T")
+        self._set_busy(False)
 
-    def _set_status(self, text: str, *, busy: bool = False) -> None:
+    def _set_busy(self, busy: bool) -> None:
         self._busy = busy
-        self.label_status.setText(text)
-        connected = self.cm is not None and not busy
-        editable = connected and self._head is not None
-        self.button_read.setEnabled(connected)
+        editable = self.cm is not None and self._head is not None and not busy
         self.button_apply.setEnabled(editable)
         for edit in self._editors.values():
             edit.setReadOnly(not editable)
@@ -145,32 +126,27 @@ class CfgParams(QWidget):
             else:
                 edit.setText(format(value, ".9g"))  # Достаточно для обратного преобразования в float32.
 
-    def _request_read(self) -> None:
-        if self.cm is None or self._busy:
-            return
-        self._set_config(None)
-        self._set_status("Чтение конфигурации…", busy=True)
-        self._tasks.create_task(self._read_config(self.cm), "cfg_read")
-
     async def _read_config(self, command: ModbusCMCommand_ve8t, expected: dict[str, float] | None = None) -> None:
         try:
             values = await command.read_config()
         except Exception as error:
             if command is self.cm:
                 self._set_config(None)
-                self._set_status("Не удалось прочитать конфигурацию" if expected is None
-                                 else "Запись подтверждена, повторное чтение не удалось")
-                logger.warning("Конфигурация ЦМ VE8T: {}", error)
+                self._set_busy(False)
+                if expected is None:
+                    logger.warning("Конфигурация ЦМ VE8T не прочитана: {}", error)
+                else:
+                    logger.warning("Запись конфигурации ЦМ VE8T подтверждена, повторное чтение не удалось: {}", error)
             return
 
         if command is self.cm:
             self._set_config(values)
-            if expected is None:
-                self._set_status("Конфигурация прочитана")
-            elif CFG_VE8T.encode(values) == CFG_VE8T.encode(expected):
-                self._set_status("Конфигурация записана и проверена")
-            else:
-                self._set_status("После записи прибор вернул другие значения")
+            self._set_busy(False)
+            if expected is not None:
+                if CFG_VE8T.encode(values) == CFG_VE8T.encode(expected):
+                    logger.info("Конфигурация ЦМ VE8T записана и проверена")
+                else:
+                    logger.warning("После записи конфигурации ЦМ VE8T прибор вернул другие значения")
 
     def _request_write(self) -> None:
         if self.cm is None or self._head is None or self._busy:
@@ -192,12 +168,12 @@ class CfgParams(QWidget):
             except (ValueError, OverflowError):
                 valid = False
             if not valid:
-                self._set_status(f"Проверьте поле «{edit.accessibleName()}»")
+                logger.warning("Некорректное значение поля «{}» в конфигурации ЦМ VE8T", edit.accessibleName())
                 edit.setFocus()
                 return
             values[field.name] = value
 
-        self._set_status("Запись конфигурации…", busy=True)
+        self._set_busy(True)
         self._tasks.create_task(self._write_config(self.cm, values), "cfg_write")
 
     async def _write_config(self, command: ModbusCMCommand_ve8t, values: dict[str, float]) -> None:
@@ -205,8 +181,8 @@ class CfgParams(QWidget):
             await command.write_config(values)
         except Exception as error:
             if command is self.cm:
-                self._set_status("Не удалось записать конфигурацию")
-                logger.warning("Конфигурация ЦМ VE8T: {}", error)
+                self._set_busy(False)
+                logger.warning("Конфигурация ЦМ VE8T не записана: {}", error)
             return
         if command is self.cm:
             await self._read_config(command, expected=values)
