@@ -179,17 +179,14 @@ class ModbusCMCommand(ModbusReg):
         """
         return await self.write_hvip(ch, {"mode": int(bool(state))})
 
-class ModbusCMCommand_ve8t(ModbusReg):
+class ModbusCMCommand_ve8t(ModbusCMCommand):
     device_name = "ЦМ_ve8t"
 
     def __init__(self, client, *, log_enabled: bool = True, **kwargs):
-        super().__init__()
         self.client: AsyncModbusSerialClient = client
+        super().__init__(client)
         # Swap to no-op logger if disabled
         self.logger = logger if log_enabled else _NoopLogger()
-
-    
-
 
     @mb_encode
     async def read_registers(self, address: int, count: int) -> ModbusResponse:

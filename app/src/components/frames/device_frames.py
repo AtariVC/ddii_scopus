@@ -42,8 +42,27 @@ HVIP = Frame(
     ),
 )
 
+CFG_VE8T = Frame(
+    key="cfg_ve8t",
+    fields=(
+        Field("head",               0, U16, access="rw"),
+        Field("mpp_level_trig",     1, U16, access="rw"),
+        *(Field(f"mpp_HH{i}",       2+i, U16, access="rw")
+          for i in range(0, 32)),
+        *(Field(f"hvip_pwm_val{i}", 34+i*2, F32, access="rw", swap_32=True)
+          for i in range(0, 3)),
+        *(Field(f"hvip_voltage{i}", 40+i*2, F32, access="rw", swap_32=True)
+          for i in range(0, 3)),
+        Field("mpp_id",             46, U16, access="rw"),
+        Field("interval_measure_s", 47, U16, access="rw"),
+        *(Field(f"hvip_pwm_max{i}", 48+i*2, F32, access="rw", swap_32=True)
+                  for i in range(0, 3)),
+    ),
+    byte_order = "little"
+)
+
 # Сюда добавляются остальные кадры прибора (системные, конфиг и т.п.):
 # SYSTEM = Frame(key="system", fields=(...))
 
 # Реестр: ключ кадра -> кадр. Выбор парсера = FRAMES[key].
-FRAMES: dict[str, Frame] = {frame.key: frame for frame in (HVIP,)}
+FRAMES: dict[str, Frame] = {frame.key: frame for frame in (HVIP, CFG_VE8T,)}

@@ -1,10 +1,11 @@
 from dark_pro_widgets.widgets.controls.nav_list import NavList
 from app.widgets.settings.mpp_level import MPPLevel
 from app.widgets.settings.power_settings import PowerSettingsWidget
+from app.widgets.settings.cfg_params import CfgParams
 from PyQt6 import QtWidgets
 
 
-_ITEMS_NAVLIST = ["Уровни МПП", "Настройка питания"]
+_ITEMS_NAVLIST = ["Уровни МПП", "Настройка питания", "Настройка конфигурации"]
 
 class SettingPanel(NavList):
     def __init__(self, parent) -> None:
@@ -13,6 +14,7 @@ class SettingPanel(NavList):
         self._pages = {}
         self.mpp_level = MPPLevel(self._parent.w_ser_dialog)
         self.power_settings = PowerSettingsWidget(self._parent.w_ser_dialog)
+        self.cfg_params = CfgParams(self._parent.w_ser_dialog)
         self.build_navlist()
         self.sectionChanged.connect(self.on_screen_changed)
 
@@ -27,7 +29,8 @@ class SettingPanel(NavList):
     def build_stack_widget(self):
         """Собирает стек страниц: порядок страниц = порядок пунктов навигации."""
         self._pages = {_ITEMS_NAVLIST[0]: self.mpp_level,
-                       _ITEMS_NAVLIST[1]: self.power_settings,}
+                       _ITEMS_NAVLIST[1]: self.power_settings,
+                       _ITEMS_NAVLIST[2]: self.cfg_params}
         for item in _ITEMS_NAVLIST:
             # пункт без своей страницы — пустая заглушка, чтобы индексы стека
             # совпадали с индексами навигации

@@ -12,7 +12,7 @@
 Публичное:
 * ``FieldType`` — тип поля: ширина в словах + кодек ``слова <-> значение``.
 * ``U16`` · ``I16`` · ``U32`` · ``F32`` · ``MASK`` — готовые типы.
-* ``Field(name, offset, ftype=U16, scale=1.0, unit="", access="r")`` — одно поле.
+* ``Field(name, offset, ftype=U16, scale=1.0, unit="", access="r", swap_32=False)`` — одно поле.
 * ``Frame(key, fields, byte_order="big")`` — кадр; ``decode`` / ``encode`` / ``span``.
 * ``to_dataframe(frame, decoded)`` — табличное представление (ленивый pandas).
 """
@@ -29,19 +29,19 @@ class FieldType:
 
     Attributes:
         words (int): сколько подряд идущих регистров занимает поле.
-        decode (Callable): список слов -> целое/сырое значение (без scale).
-        encode (Callable): целое сырое значение -> список слов.
+        decode (Callable): список слов -> сырое значение в формате int или float.
+        encode (Callable): сырое значение -> список слов.
     """
     words: int
-    decode: Callable[[Sequence[int]], int]
-    encode: Callable[[int], list[int]]
+    decode: Callable[[Sequence[int]], int | float]
+    encode: Callable[[int | float], list[int]]
 
 
 def _u16_dec(w: Sequence[int]) -> int:
     return w[0]
 
 
-def _u16_enc(v: int) -> list[int]:
+def _u16_enc(v: int | float) -> list[int]:
     return [int(v) & 0xFFFF]
 
 
@@ -53,17 +53,17 @@ def _u32_dec(w: Sequence[int]) -> int:
     return (w[0] << 16) | w[1]
 
 
-def _u32_enc(v: int) -> list[int]:
+def _u32_enc(v: int | float) -> list[int]:
     iv = int(v) & 0xFFFFFFFF
     return [(iv >> 16) & 0xFFFF, iv & 0xFFFF]
 
 
-def _f32_dec(w: Sequence[int]) -> int:
-    # big-endian: старшее слово первым; возвращаем float (в int-контракте допустимо)
+def _f32_dec(w: Sequence[int]) -> float:
+    # Старшее слово первым.
     return struct.unpack(">f", struct.pack(">HH", w[0], w[1]))[0]
 
 
-def _f32_enc(v: int) -> list[int]:
+def _f32_enc(v: int | float) -> list[int]:
     return list(struct.unpack(">HH", struct.pack(">f", float(v))))
 
 
@@ -85,6 +85,7 @@ class Field:
         scale (float): значение = raw * scale (для ``*X100`` → 0.01, ``*X10000`` → 0.0001).
         unit (str): единица измерения (для подписи/таблицы).
         access (str): ``"r"`` — только чтение, ``"rw"`` — участвует в encode на запись.
+        swap_32 (bool): для двухсловного поля младшее 16-битное слово передаётся первым.
     """
     name: str
     offset: int
@@ -92,6 +93,7 @@ class Field:
     scale: float = 1.0
     unit: str = ""
     access: str = "r"
+    swap_32: bool = False
 
     @property
     def end(self) -> int:
@@ -145,9 +147,16 @@ class Frame:
             lo, hi = f.offset - start, f.end - start
             if lo < 0 or hi > len(words):
                 continue  # поле вне окна — пропускаем (частичное чтение)
-            raw_val = f.ftype.decode(words[lo:hi])
+            raw_val = f.ftype.decode(self.swap_32(f, words[lo:hi]))
             out[f.name] = raw_val * f.scale if f.scale != 1.0 else raw_val
         return out
+
+    @staticmethod
+    def swap_32(field: Field, words: list[int]) -> list[int]:
+        """Поменять местами два 16-битных слова, если включён флаг поля."""
+        if field.swap_32 and field.ftype.words == 2:
+            return words[::-1]
+        return words
 
     def encode(self, values: dict[str, float]) -> list[tuple[int, list[int]]]:
         """Собрать записываемые поля в непрерывные группы регистров.
@@ -159,8 +168,9 @@ class Frame:
             values (dict[str, float]): значения полей (в инженерных единицах, с учётом scale).
 
         Returns:
-            Список ``(offset, [слова])`` — offset от начала кадра; абсолютный адрес
-            (BASE + ch*NUMBER + offset) и обёртку записи добавляет командный слой.
+            Список ``(offset, [регистры])``. Modbus упаковывает каждый регистр
+            в big-endian, поэтому значения регистров уже учитывают ``byte_order`` кадра.
+            Абсолютный адрес (BASE + ch*NUMBER + offset) добавляет командный слой.
         """
         writable = sorted(
             (f for f in self.fields if f.name in values and f.access == "rw"),
@@ -168,8 +178,13 @@ class Frame:
         )
         groups: list[tuple[int, list[int]]] = []
         for f in writable:
-            raw_val = round(values[f.name] / f.scale) if f.scale != 1.0 else int(values[f.name])
-            words = f.ftype.encode(int(raw_val))
+            value = values[f.name]
+            raw_val = value / f.scale if f.scale != 1.0 else value
+            if f.ftype is not F32:
+                raw_val = round(raw_val) if f.scale != 1.0 else int(raw_val)
+            words = self.swap_32(f, f.ftype.encode(raw_val))
+            if self.byte_order != "big":
+                words = [int.from_bytes(word.to_bytes(2, self.byte_order), "big") for word in words]
             if groups and groups[-1][0] + len(groups[-1][1]) == f.offset:
                 groups[-1][1].extend(words)      # смежно с предыдущим блоком — дописываем
             else:
