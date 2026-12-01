@@ -1,11 +1,12 @@
 import asyncio
+from math import isfinite
 from typing import Optional
 
 from pymodbus.client import AsyncModbusSerialClient
 from pymodbus.pdu import ModbusResponse
 from loguru import logger
 
-from app.src.components.frames import HVIP
+from app.src.components.frames import CFG_VE8T, HVIP
 from app.src.components.modbus.command_codec import mb_encode
 from app.src.components.modbus.modbus_reg import (
     CM_FRAME_INTERVAL_MAX_S, CM_FRAME_INTERVAL_MIN_S, ModbusReg,
@@ -187,6 +188,25 @@ class ModbusCMCommand_ve8t(ModbusCMCommand):
         super().__init__(client)
         # Swap to no-op logger if disabled
         self.logger = logger if log_enabled else _NoopLogger()
+
+    async def read_config(self) -> dict[str, float]:
+        """Прочитать и проверить полный кадр конфигурации ЦМ VE8T."""
+        raw = await self.read_registers(self.dbg_reg_ve8t_r.CMD_DBG_GET_CFG, CFG_VE8T.span)
+        if len(raw) != 2 * CFG_VE8T.span:
+            raise ValueError("ЦМ VE8T не вернул полный кадр конфигурации")
+        values = CFG_VE8T.decode(raw)
+        if not all(isfinite(value) for value in values.values()):
+            raise ValueError("Некорректный кадр конфигурации ЦМ VE8T")
+        return values
+
+    async def write_config(self, values: dict[str, float]) -> None:
+        """Передать всю структуру конфигурации одной командой обновления."""
+        blocks = CFG_VE8T.encode(values)
+        if len(blocks) != 1 or blocks[0][0] != 0 or len(blocks[0][1]) != CFG_VE8T.span:
+            raise ValueError("Для записи ЦМ VE8T нужен полный кадр конфигурации")
+        reply = await self.write_registers(self.dbg_reg_ve8t_w.CM_DBG_UPDATE_CFG, blocks[0][1])
+        if reply == b"-1":
+            raise ValueError("ЦМ VE8T не подтвердил запись конфигурации")
 
     @mb_encode
     async def read_registers(self, address: int, count: int) -> ModbusResponse:
