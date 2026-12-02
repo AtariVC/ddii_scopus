@@ -14,7 +14,7 @@ from app.plugins.connection.connection_bar import ConnectionBar
 from app.src.components.frames import CFG_VE8T, F32
 from app.src.components.modbus.command_interface import ModbusCMCommand, ModbusCMCommand_ve8t
 from app.src.util.async_task_manager import AsyncTaskManager
-
+from dark_pro_widgets.widgets.controls.icon_button import IconButton
 
 _MEASUREMENT_FIELDS = (
     ("mpp_level_trig", "Уровень запуска, lsb"),
@@ -43,7 +43,7 @@ class CfgParams(QWidget):
         self._tasks = AsyncTaskManager()
         self._editors: dict[str, LineEdit] = {}
         self._cfg_builder()
-        self.button_apply.clicked.connect(self._request_write)
+        self.button_update.clicked.connect(self._request_write)
         self._on_disconnected()
         if client is not None:
             self._binding = client.bind_device(self, "cm", self._tasks, self._on_device_ready, self._on_disconnected)
@@ -54,23 +54,28 @@ class CfgParams(QWidget):
         self.scroll_form = QScrollArea()
         self.scroll_form.setFrameShape(QFrame.Shape.NoFrame)
         self.scroll_form.setWidgetResizable(True)
-        self.scroll_form.setStyleSheet("QScrollArea, #CfgParamsGroup { background: transparent; }")
+        self.scroll_form.setStyleSheet("_request_ch_hvipQScrollArea, #CfgParamsGroup { background: transparent; }")
         self.scroll_form.viewport().setStyleSheet("background: transparent;")
         self.scroll_form.setWidget(self._cfg_group_build())
         layout.addWidget(self.scroll_form, 1)
 
-    def _cfg_group_build(self) -> SettingsGroup:
-        group = SettingsGroup("Конфигурация ЦМ VE8T")
-        group.setObjectName("CfgParamsGroup")
-        self.button_apply = PrimaryButton("Применить", variant="neutral", compact=True)
-        group.add_row("", self.button_apply)
+    def _create_seporator(self):
         separator = QFrame()
         separator.setFixedHeight(1)
         separator.setStyleSheet(f"background-color: {theme.BORDER}; border: none;")
-        group.add_widget(separator)
+        return separator
 
+    def _cfg_group_build(self) -> SettingsGroup:
+        group = SettingsGroup("Конфигурация ЦМ")
+        group.setObjectName("CfgParamsGroup")
+        group.set_header_line_visible(True)
+        # self.button_update = PrimaryButton("Применить", variant="neutral", compact=True)
+        self.button_update = IconButton(icon="update", size=40, icon_size=22)  
+        group.add_header_widget(self.button_update)
         for name, label in _MEASUREMENT_FIELDS:
             group.add_row(label, self._make_field(name, label))
+        separator = self._create_seporator()
+        group.add_widget(separator)
 
         hh_fields = [field.name for field in CFG_VE8T.fields if field.name.startswith("mpp_HH")]
         for start in range(0, len(hh_fields), _HH_PER_ROW):
@@ -78,14 +83,16 @@ class CfgParams(QWidget):
             fields = [self._make_field(name, f"HH {index}", width=_HH_VALUE_WIDTH)
                       for index, name in enumerate(names, start)]
             group.add_row(f"HH {start}–{start + len(names) - 1}, lsb", *fields)
+        separator1 = self._create_seporator()
+        group.add_widget(separator1)
 
-        headers = [QLabel(f"Канал {channel}") for channel in _HVIP_CHANNELS]
+        headers = [QLabel(f"Канал {channel + 1}") for channel in _HVIP_CHANNELS]
         for header in headers:
             header.setFixedWidth(_VALUE_WIDTH)
             header.setAlignment(Qt.AlignmentFlag.AlignCenter)
         group.add_row("HVIP", *headers)
         for prefix, label in _HVIP_FIELDS:
-            fields = [self._make_field(f"{prefix}{channel}", f"{label} (канал {channel})")
+            fields = [self._make_field(f"{prefix}{channel}", f"{label} (канал {channel + 1})")
                       for channel in _HVIP_CHANNELS]
             group.add_row(label, *fields)
         return group
@@ -113,7 +120,7 @@ class CfgParams(QWidget):
     def _set_busy(self, busy: bool) -> None:
         self._busy = busy
         editable = self.cm is not None and self._head is not None and not busy
-        self.button_apply.setEnabled(editable)
+        self.button_update.setEnabled(editable)
         for edit in self._editors.values():
             edit.setReadOnly(not editable)
 

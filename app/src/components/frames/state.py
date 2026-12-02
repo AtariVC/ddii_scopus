@@ -36,8 +36,12 @@ class DeviceState:
             Только что разобранные поля (то, что реально пришло в этом чтении).
         """
         decoded = frame.decode(raw, start)
-        self._state.setdefault(slot, {}).update(decoded)
+        self.merge(slot, decoded)
         return decoded
+
+    def merge(self, slot: str, values: dict[str, float]) -> None:
+        """Добавить уже разобранные поля в состояние слота."""
+        self._state.setdefault(slot, {}).update(values)
 
     def get(self, slot: str) -> dict[str, float]:
         """Копия всех накопленных полей слота (пустой ``{}``, если слота нет)."""

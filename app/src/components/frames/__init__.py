@@ -23,7 +23,7 @@ from app.src.components.frames.debug_view import (
     parse_channels,
     parse_frame,
 )
-from app.src.components.frames.device_frames import FRAMES, HVIP, CFG_VE8T
+from app.src.components.frames.device_frames import FRAMES, HVIP, CFG_VE8T, HVIP_VE8T
 from app.src.components.frames.state import DeviceState
 
 __all__ = [
@@ -39,6 +39,7 @@ __all__ = [
     "FRAMES",
     "HVIP",
     "CFG_VE8T",
+    "HVIP_VE8T",
     "DeviceState",
     "build_bp_frame",
     "parse_frame",

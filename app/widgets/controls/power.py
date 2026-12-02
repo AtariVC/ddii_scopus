@@ -8,7 +8,7 @@ API:
 * ``start_polling()`` / ``stop_polling()`` — запуск/остановка фонового опроса HVIP.
 * атрибуты ``panel_pips`` · ``panel_sipm`` · ``panel_cherenkov`` — прямой доступ к панелям.
 
-Телеметрия HVIP разбирается кадром :data:`~app.src.components.frames.HVIP` и
+Телеметрия HVIP разбирается кадрами ``HVIP`` и ``HVIP_VE8T`` и
 копится в :class:`~app.src.components.frames.DeviceState` (слот ``hvip:<ch>``);
 опрос стартует/стопится по подключению ЦМ (``coroutine_finished`` / ``disconnected``);
 значения копятся в ``history_measure`` (окно 10 минут) и рисуются на трёх графиках.
@@ -26,7 +26,8 @@ from dark_pro_widgets.core import theme
 from dark_pro_widgets.widgets.composite.control_power_panel import PowerCtrlPanel
 from dark_pro_widgets.widgets.composite.plot_graphiclegend import PlotGraphicLegend
 from app.src.components.frames import HVIP, DeviceState
-from app.src.components.modbus.command_interface import ModbusCMCommand
+from app.src.components.frames.device_frames import decode_hvip_ve8t
+from app.src.components.modbus.command_interface import ModbusCMCommand, ModbusCMCommand_ve8t
 from app.src.components.modbus.modbus_reg import ModbusReg
 from app.src.util.async_task_manager import AsyncTaskManager
 from app.widgets.settings.hvip_channels import CHANNELS, ChannelConfig
@@ -192,8 +193,10 @@ class PowerControlWidget(QWidget):
         panel.set_title_widget(channel.title, channel.color)
         panel.set_tiles(_TILES)
         panel.set_lineEdit_label(_SETPOINT_LABEL)
-        panel.signal_switch_power.connect(lambda state, ch=channel.ch: self._switch_power(ch, state))  # type: ignore
-        panel.signal_set_value.connect(lambda text, ch=channel.ch: self._apply_setpoint(ch, text))  # type: ignore
+        panel.signal_switch_power.connect(
+            lambda state, ch=channel.ch: self._switch_power(ch, state))
+        panel.signal_set_value.connect(
+            lambda text, ch=channel.ch: self._apply_setpoint(ch, text))
         self.panels[channel.key] = panel
         setattr(self, f"panel_{channel.key}", panel)
         return panel
@@ -227,8 +230,6 @@ class PowerControlWidget(QWidget):
         """
         if self.cm_ib is None:
             return b"-1"
-        if self.cm_ib.device_name == "ЦМ_ve8t":
-            return await self.cm_ib.read_registers(9, 21) # читаем структуру typeDDII_HVIP_Data
         hvip = self.reg.hvip_reg
         address = hvip.BASE + ch * hvip.NUMBER + self._hvip_window_start
         # окно MODE … CURRENT_X100 — длину считаем от начала окна, иначе последний
@@ -318,11 +319,30 @@ class PowerControlWidget(QWidget):
             self.logger.error(f"HVIP ch{ch}: не удалось записать уставку {voltage} В")
 
     async def _polling_step(self) -> None:
-        """Один проход опроса: по каждому каналу прочитать окно, разобрать кадром
-        HVIP в состояние (частичное слияние), обновить плитки, историю и графики."""
-        for channel in CHANNELS:
-            raw = await self._request_ch_hvip(channel.ch)
-            self.state.update(f"hvip:{channel.ch}", HVIP, raw, start=self._hvip_window_start)
+        """Прочитать телеметрию каналов и обновить плитки, историю и графики."""
+        cm = self.cm_ib
+        if cm is None:
+            return
+        if isinstance(cm, ModbusCMCommand_ve8t):
+            raw = await cm.read_hvip(0)
+            if self.cm_ib is not cm:
+                return
+            channels = decode_hvip_ve8t(raw)
+            if not channels:
+                return
+            setpoints = await cm.read_hvip_desired_voltage()
+            if self.cm_ib is not cm:
+                return
+            for ch, fields in channels.items():
+                if ch in setpoints:
+                    fields["voltage_desired"] = setpoints[ch]
+                self.state.merge(f"hvip:{ch}", fields)
+        else:
+            for channel in CHANNELS:
+                raw = await self._request_ch_hvip(channel.ch)
+                if self.cm_ib is not cm:
+                    return
+                self.state.update(f"hvip:{channel.ch}", HVIP, raw, start=self._hvip_window_start)
         self._update_all_tiles()
         self._record_history()
         self._update_plots()

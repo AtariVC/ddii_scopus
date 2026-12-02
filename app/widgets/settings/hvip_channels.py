@@ -41,3 +41,10 @@ CHANNELS: list[ChannelConfig] = [
     ChannelConfig("sipm", "SiPM", theme.SIPM, ch=1),
     ChannelConfig("cherenkov", "Чер. счётчик", theme.ACCENT, ch=0),
 ]
+
+
+CHANNELS_VE8T: list[ChannelConfig] = [
+    ChannelConfig("pips", "PIPS", theme.PIPS, ch=2),
+    ChannelConfig("sipm", "SiPM", theme.SIPM, ch=1),
+    ChannelConfig("cherenkov", "Чер. счётчик", theme.ACCENT, ch=0),
+]

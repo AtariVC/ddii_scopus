@@ -86,6 +86,7 @@ class CmDbgReg_ve8t_W():
     CMD_HVIP_ON_OFF                    = 11
     CM_DBG_SET_HVIP_AB                 = 13
     SET_VOLTAGE_CORRECTION_MODE        = 16
+    CFG_REG_BASE                      = 0x0100
 
 class CmDbgReg_ve8t_R():
     CMD_DBG_GET_TELEMETRIA             = 0

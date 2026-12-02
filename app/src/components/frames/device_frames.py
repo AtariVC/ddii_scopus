@@ -15,7 +15,7 @@
 """
 from __future__ import annotations
 
-from app.src.components.frames.codec import F32, I16, MASK, U16, Field, Frame
+from app.src.components.frames.codec import F32, I16, MASK, U16, Field, FieldType, Frame
 
 # HVIP: один канал, регистры MB_HVIP_REG_* (offset == reg внутри канала).
 # Масштаб *X100 → 0.01, *X10000 → 0.0001; STATE — битовая маска (scale=1).
@@ -41,6 +41,42 @@ HVIP = Frame(
         Field("pid_error",       16,  I16, 0.01,     access="r"),   # знаковый
     ),
 )
+
+# три канала по 14 байт
+# hv_mode занимает первый байт последнего регистра канала, второй байт — выравнивание.
+_U8_LOW = FieldType(1, lambda words: words[0] & 0xFF, lambda value: [int(value) & 0xFF])
+
+# Массивы VE8T идут в порядке CH, PIPS, SiPM. Здесь указаны номера каналов приложения.
+HVIP_VE8T_CHANNEL_ORDER = (0, 2, 1)
+
+HVIP_VE8T = Frame(
+    key="hvip_ve8t",
+    fields=(
+        *(
+            field
+            for ch, offset in zip(HVIP_VE8T_CHANNEL_ORDER, (10, 17, 24))
+            for field in (
+                Field(f"voltage_{ch}", offset, F32, unit="В", swap_32=True),
+                Field(f"pwm_{ch}", offset + 2, F32, unit="%", swap_32=True),
+                Field(f"current_{ch}", offset + 4, F32, unit="мА", swap_32=True),
+                Field(f"mode_{ch}", offset + 6, _U8_LOW),
+            )
+        ),
+    ),
+    byte_order="little",
+)
+
+
+def decode_hvip_ve8t(raw: bytes) -> dict[int, dict[str, float]]:
+    """Разобрать полный кадр VE8T в поля телеметрии по номеру канала."""
+    if len(raw) != 2 * HVIP_VE8T.span:
+        return {}
+    decoded = HVIP_VE8T.decode(raw)
+    return {
+        ch: {name: decoded[f"{name}_{ch}"] for name in ("voltage", "current", "pwm", "mode")}
+        for ch in HVIP_VE8T_CHANNEL_ORDER
+    }
+
 
 CFG_VE8T = Frame(
     key="cfg_ve8t",

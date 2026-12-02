@@ -10,17 +10,16 @@ API:
   (ConnectionBar) даёт командный интерфейс ЦМ, в demo — ``None``.
 * ``start_polling()`` / ``stop_polling()`` — запуск/остановка фонового опроса HVIP.
 * ``set_poll_interval(seconds)`` / ``poll_interval() -> float`` — период опроса, с.
-* ``apply_field(ch, name, value)`` — поставить поле кадра HVIP в очередь записи.
+* ``apply_field(ch, name, value)`` — запустить запись одного поля HVIP.
 * ``push_hvip(ch, raw)`` — разобрать блок регистров канала и обновить его панель.
 * ``panel(key) -> ChannelPowerPanel | None`` — панель канала (``'pips'``/``'sipm'``/
   ``'cherenkov'``); ``panels: dict[str, ChannelPowerPanel]`` — все панели по ключу.
 
 Блок регистров канала читается целиком (``read_hvip``), разбирается кадром
 :data:`~app.src.components.frames.HVIP` и копится в
-:class:`~app.src.components.frames.DeviceState` (слот ``hvip:<ch>``). Правки полей и
-смена режима не уходят на шину сразу, а копятся в очереди и отправляются ближайшим
-проходом опроса (``write_hvip``) — запись не делит шину с чтениями, как в
-``FrameViewerWidget``. Поле, которое правят прямо сейчас (в фокусе), опрос не
+:class:`~app.src.components.frames.DeviceState` (слот ``hvip:<ch>``). Enter
+запускает запись поля, а выбор режима отправляет отдельную команду.
+Поле, которое правят прямо сейчас (в фокусе), опрос не
 перетирает. Опрос стартует/стопится по подключению ЦМ (``coroutine_finished`` /
 ``disconnected``).
 """
@@ -28,17 +27,19 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass
+from itertools import count
 
 import qasync
 from loguru import logger
 
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import QSignalBlocker, Qt
 from PyQt6.QtWidgets import QFrame, QScrollArea, QVBoxLayout, QWidget
 from dark_pro_widgets.core import theme
 from dark_pro_widgets.widgets.composite.channel_power_panel import ChannelPowerPanel
 
 from app.src.components.frames import HVIP, DeviceState
-from app.src.components.modbus.command_interface import ModbusCMCommand
+from app.src.components.frames.device_frames import HVIP_VE8T_CHANNEL_ORDER, decode_hvip_ve8t
+from app.src.components.modbus.command_interface import ModbusCMCommand, ModbusCMCommand_ve8t
 from app.src.util.async_task_manager import AsyncTaskManager
 from app.widgets.settings.hvip_channels import CHANNELS, ChannelConfig
 
@@ -214,7 +215,8 @@ class PowerSettingsWidget(QWidget):
         self.panels = {}
         self._tasks = AsyncTaskManager()
         self._poll_interval = _POLL_INTERVAL_S
-        self._pending: dict[int, dict[str, float]] = {}   # ch -> поля в очереди на запись
+        self._write_ids = count()
+        self._write_lock = asyncio.Lock()
 
         self._build_widget_wholly()
         self._wire_connection()
@@ -279,8 +281,14 @@ class PowerSettingsWidget(QWidget):
         ])
         panel.set_states([(flag.text, flag.color, "disabled") for flag in _STATE_FLAGS])
         panel.modeChanged.connect(lambda index, c=channel: self._on_mode(c, index))
-        panel.valueEdited.connect(
-            lambda column, row, text, c=channel: self._on_value(c, column, row, text))
+        for column_index, column in enumerate(_COLUMNS):
+            param_column = panel.param_column(column_index)
+            for row_index in range(len(column.fields)):
+                edit = param_column.field(row_index).edit()
+                edit.returnPressed.connect(
+                    lambda c=channel, col=column_index, row=row_index, edit=edit:
+                    self._on_value(c, col, row, edit.text())
+                )
         self.panels[channel.key] = panel
         return panel
 
@@ -293,13 +301,18 @@ class PowerSettingsWidget(QWidget):
 
     def _on_device_ready(self, command: ModbusCMCommand) -> None:
         self.cm_ib = command
-        if self.cm_ib.device_name != "ЦМ_ve8t":
-            self.start_polling()
+        legacy = isinstance(command, ModbusCMCommand_ve8t)
+        modes = ("Выключен", "Включён") if legacy else [mode.label for mode in _MODES]
+        for channel in CHANNELS:
+            panel = self.panels[channel.key]
+            ch = HVIP_VE8T_CHANNEL_ORDER.index(channel.ch) if legacy else channel.ch
+            panel.set_title(channel.title, f"канал {ch + 1}", theme.TEXT_DIM)
+            panel.set_modes(modes)
+        self.start_polling()
 
     def _on_disconnected(self) -> None:
-        """Связь потеряна — остановить опрос и выбросить неотправленные правки."""
+        """Забыть интерфейс закрытой сессии."""
         self.cm_ib = None
-        self._pending.clear()
 
     # --- опрос ---------------------------------------------------------------
     def start_polling(self) -> None:
@@ -327,33 +340,59 @@ class PowerSettingsWidget(QWidget):
             await asyncio.sleep(self._poll_interval)
 
     async def _polling_step(self) -> None:
-        """Один проход: отправить накопленные правки, затем перечитать каналы.
-
-        Порядок важен: сначала запись, потом чтение — панель сразу показывает то,
-        что прибор принял (или откатывается к прежнему значению, если не принял).
-        """
-        await self._flush_pending()
-        for channel in CHANNELS:
-            if self.cm_ib is None:
+        """Прочитать показания каналов и обновить панели."""
+        cm = self.cm_ib
+        if cm is None:
+            return
+        if isinstance(cm, ModbusCMCommand_ve8t):
+            raw = await cm.read_hvip(0)
+            if self.cm_ib is not cm:
                 return
-            raw = await self.cm_ib.read_hvip(channel.ch)
+            channels = decode_hvip_ve8t(raw)
+            if not channels:
+                return
+            setpoints = await cm.read_hvip_desired_voltage()
+            if self.cm_ib is not cm:
+                return
+            pwm_limits = await cm.read_hvip_pwm_limits()
+            if self.cm_ib is not cm:
+                return
+            for ch, fields in channels.items():
+                channel = self._channel(ch)
+                if channel is None:
+                    continue
+                if ch in setpoints:
+                    fields["voltage_desired"] = setpoints[ch]
+                if ch in pwm_limits:
+                    fields["pwm_max"] = pwm_limits[ch]
+                self.state.merge(f"hvip:{ch}", fields)
+                panel = self.panels[channel.key]
+                self._apply_monitors(panel, fields)
+                self._apply_mode(panel, fields, channel)
+                self._apply_params(panel, fields)
+            return
+
+        for channel in CHANNELS:
+            if self.cm_ib is not cm:
+                return
+            raw = await cm.read_hvip(channel.ch)
+            if self.cm_ib is not cm:
+                return
             if raw == b"-1":
                 continue
             self.push_hvip(channel.ch, raw)
 
-    async def _flush_pending(self) -> None:
-        """Отправить накопленные правки полей по каналам (по одному пакету на канал)."""
-        for ch in list(self._pending):
-            values = self._pending.pop(ch, None)
-            if not values or self.cm_ib is None:
-                continue
-            if await self.cm_ib.write_hvip(ch, values) == b"-1":
-                self.logger.error(f"HVIP {ch}: не записаны поля {sorted(values)}")
+    async def _write_field(self, cm: ModbusCMCommand, ch: int, name: str, value: float) -> None:
+        """Отправить подтверждённую правку в рамках текущего подключения."""
+        async with self._write_lock:
+            if self.cm_ib is not cm:
+                return
+            if await cm.write_hvip(ch, {name: value}) == b"-1":
+                self.logger.error(f"HVIP {ch}: не записано поле '{name}'")
 
     # --- данные --------------------------------------------------------------
     def push_hvip(self, ch: int, raw: bytes) -> None:
         """Разобрать блок регистров канала и обновить его панель.
-
         Args:
             ch (int): номер канала HVIP.
             raw (bytes): сырые байты блока (2 байта на регистр, с регистра MODE).
@@ -365,21 +404,26 @@ class PowerSettingsWidget(QWidget):
         self._apply_channel(channel)
 
     def apply_field(self, ch: int, name: str, value: float) -> None:
-        """Поставить поле кадра HVIP в очередь записи.
-
-        Пакет уйдёт ближайшим проходом опроса; повторная правка того же поля до
-        отправки заменяет предыдущее значение.
-
+        """Запустить запись поля кадра HVIP.
         Args:
             ch (int): номер канала HVIP.
             name (str): имя поля кадра (напр. ``"voltage_desired"``).
             value (float): значение в инженерных единицах.
         """
+        cm = self.cm_ib
+        if cm is None:
+            return
+        if isinstance(cm, ModbusCMCommand_ve8t) and name not in cm.HVIP_WRITABLE_FIELDS:
+            self.logger.warning(f"HVIP {ch}: запись поля '{name}' через настройки недоступна")
+            return
         field = HVIP.field(name)
         if field is None or field.access != "rw":
             self.logger.error(f"HVIP {ch}: поле '{name}' не записывается")
             return
-        self._pending.setdefault(ch, {})[name] = value
+        self._tasks.create_task(
+            self._write_field(cm, ch, name, value),
+            f"hvip_settings_write_{next(self._write_ids)}",
+        )
 
     def panel(self, key: str) -> ChannelPowerPanel | None:
         """Панель канала по ключу (``'pips'``/``'sipm'``/``'cherenkov'``) или ``None``."""
@@ -404,7 +448,8 @@ class PowerSettingsWidget(QWidget):
     def _apply_monitors(panel: ChannelPowerPanel, fields: dict[str, float]) -> None:
         """Обновить плитки телеметрии панели."""
         for index, tile in enumerate(_MONITORS):
-            panel.set_monitor_value(index, _format(fields.get(tile.field), tile.digits))
+            if tile.field in fields:
+                panel.set_monitor_value(index, _format(fields[tile.field], tile.digits))
 
     @staticmethod
     def _apply_mode(panel: ChannelPowerPanel, fields: dict[str, float],
@@ -421,7 +466,8 @@ class PowerSettingsWidget(QWidget):
         index = next((i for i, item in enumerate(_MODES) if item.value == int(mode)), None)
         if index is None:
             return
-        panel.set_current_mode(index)
+        with QSignalBlocker(panel):
+            panel.set_current_mode(index)
         panel.set_status(theme.TEXT_DIM if _MODES[index].value == 0 else channel.color)
 
     def _apply_params(self, panel: ChannelPowerPanel, fields: dict[str, float]) -> None:
@@ -434,12 +480,14 @@ class PowerSettingsWidget(QWidget):
             param_column = panel.param_column(column_index)
             if param_column is None:
                 continue
-            if column.header_field is not None:
+            if column.header_field in fields:
                 param_column.set_header_value(
                     _format(fields.get(column.header_field), column.header_digits,
                             column.header_unit),
                     theme.TEXT_LABLE)
             for row_index, spec in enumerate(column.fields):
+                if spec.field not in fields:
+                    continue
                 row = param_column.field(row_index)
                 if row is None or row.edit().hasFocus():
                     continue
@@ -467,14 +515,14 @@ class PowerSettingsWidget(QWidget):
 
     # --- обработчики панели --------------------------------------------------
     def _on_mode(self, channel: ChannelConfig, index: int) -> None:
-        """Выбран режим канала — поставить регистр MODE в очередь записи."""
+        """Записать выбранный пользователем режим."""
         if not 0 <= index < len(_MODES):
             return
         self.apply_field(channel.ch, _MODE_FIELD, _MODES[index].value)
 
     def _on_value(self, channel: ChannelConfig, column: int, row: int,
                   text: str) -> None:
-        """Правка поля настроек — проверить число и поставить поле в очередь записи.
+        """Проверить и записать значение, подтверждённое клавишей Enter.
 
         Args:
             channel (ChannelConfig): канал, чью панель правят.
